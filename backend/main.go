@@ -196,6 +196,29 @@ func orderFilter(userID int, role string) int {
 	return userID
 }
 
+// toCheckoutOutcome сопостовляет причины исхода оплаты с obs.CheckoutOutcome
+func toCheckoutOutcome(reason string) obs.CheckoutOutcome {
+	switch reason {
+	// Агрегируем технические причины
+	case "technical", "issuer_timeout", "issuer_unavailable",
+		"db_unavailable", "payment_service_unavailable":
+		return obs.CheckoutOutcomeTechnical
+	// Бизнес причины
+	case "paid":
+		return obs.CheckoutOutcomePaid
+	case "card_declined":
+		return obs.CheckoutOutcomeCardDeclined
+	case "out_of_stock":
+		return obs.CheckoutOutcomeOutOfStock
+	// Клиентские ошибки
+	case "method_not_allowed", "unauthenticated", "empty_or_invalid_cart":
+		return obs.CheckoutOutcomeInvalidRequest
+	// Какая-то неожиданная ошикба
+	default:
+		return obs.CheckoutOutcomeTechnical
+	}
+}
+
 func main() {
 	serviceName := envOr("SERVICE_NAME", "backend")
 	addr := envOr("HTTP_ADDR", ":8081")
@@ -481,8 +504,17 @@ func main() {
 	// checkout — это тот самый "денежный" путь, который интереснее всего
 	// ломать и наблюдать за деградацией.
 	mux.HandleFunc("/api/orders", func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		checkoutOutcome := ""
+		defer func() {
+			outcome := toCheckoutOutcome(checkoutOutcome)
+			bizMetrics.CheckoutOutcome.WithLabelValues(string(outcome)).Inc()
+			bizMetrics.CheckoutDuration.WithLabelValues(string(outcome)).Observe(time.Since(start).Seconds())
+		}()
+
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			checkoutOutcome = "method_not_allowed"
 			return
 		}
 		ctx, span := tracer.Start(r.Context(), "checkout.process")
@@ -499,6 +531,7 @@ func main() {
 			log.Warn("checkout_failed",
 				"request_id", requestID, "reason", "unauthenticated")
 			http.Error(w, "authentication required", http.StatusUnauthorized)
+			checkoutOutcome = "unauthenticated"
 			return
 		}
 		span.SetAttributes(attribute.Int("user.id", user.ID))
@@ -506,6 +539,7 @@ func main() {
 		var req checkoutRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Items) == 0 {
 			http.Error(w, "empty or invalid cart", http.StatusBadRequest)
+			checkoutOutcome = "empty_or_invalid_cart"
 			return
 		}
 
@@ -517,10 +551,12 @@ func main() {
 			log.Warn("checkout failed: unknown product in cart",
 				"request_id", requestID, "error", err)
 			http.Error(w, "one of the products no longer exists", http.StatusBadRequest)
+			checkoutOutcome = "empty_or_invalid_cart"
 			return
 		}
 		if totalCents <= 0 {
 			http.Error(w, "empty cart", http.StatusBadRequest)
+			checkoutOutcome = "empty_or_invalid_cart"
 			return
 		}
 		span.SetAttributes(
@@ -542,11 +578,13 @@ func main() {
 				log.Warn("order_blocked_low_stock",
 					"request_id", requestID)
 				http.Error(w, "insufficient stock", http.StatusConflict)
+				checkoutOutcome = "out_of_stock"
 				return
 			}
 			reserveSpan.SetStatus(codes.Error, err.Error())
 			log.Error("inventory.reserve failed", "request_id", requestID, "error", err)
 			http.Error(w, "internal error", http.StatusInternalServerError)
+			checkoutOutcome = "technical"
 			return
 		}
 		for range reserved {
@@ -582,6 +620,7 @@ func main() {
 			if errors.As(payErr, &decline) {
 				// Штатный отказ карты — не деградация сервиса.
 				failureReason = decline.Reason
+				checkoutOutcome = failureReason
 				log.Warn("checkout failed: card declined",
 					"request_id", requestID,
 					"payment_id", paymentID,
@@ -593,6 +632,7 @@ func main() {
 				// 5xx, разомкнутая цепь) — то, что ищут студенты в
 				// лабе по трейсам/логам/метрикам.
 				failureReason = "payment_service_unavailable"
+				checkoutOutcome = failureReason
 				log.Error("checkout failed: payment service degraded",
 					"request_id", requestID,
 					"circuit_breaker_state", payClient.State(),
@@ -622,12 +662,15 @@ func main() {
 		if err != nil {
 			log.Error("failed to save order", "request_id", requestID, "error", err)
 			http.Error(w, "internal error", http.StatusInternalServerError)
+			checkoutOutcome = "technical"
 			return
 		}
 
 		w.Header().Set("Content-Type", "application/json")
 		if status == "failed" {
 			w.WriteHeader(http.StatusPaymentRequired) // 402 — заказ создан, но оплата не прошла
+		} else {
+			checkoutOutcome = "paid"
 		}
 		json.NewEncoder(w).Encode(checkoutResponse{Order: order})
 	})

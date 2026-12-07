@@ -11,7 +11,7 @@ templates:
   - "/etc/alertmanager/template.tmpl"
 
 route:
-  group_by: ["alertname", "service"]
+  group_by: ["alertname", "service", "severity"]
   group_wait: 10s
   group_interval: 30s
   repeat_interval: 2m
@@ -23,6 +23,16 @@ route:
       group_wait: 0s
       group_interval: 1m
       repeat_interval: 1m
+
+    # page
+    - matchers: ['severity="critical"']
+      receiver: "oncall-webhook"
+      group_wait: 5s
+      repeat_interval: 5m
+
+    # ticket
+    - matchers: ['severity="warning"']
+      receiver: "ticket-webhook"
 
 receivers:
   - name: "all-notifications"
@@ -40,6 +50,28 @@ receivers:
     webhook_configs:
       - url: "http://alertreceiver:9119/alert"
         send_resolved: false
+  
+  - name: "oncall-webhook"
+    webhook_configs:
+      - url: "http://alertreceiver:9119/alert"
+        send_resolved: true
+    email_configs:
+      - to: "sre-team@example.com"
+        send_resolved: true
+        headers:
+          Subject: '[PAGE] {{ template "email.default.subject" . }}'
+        html: '{{ template "email.default.html" . }}'
+
+  - name: "ticket-webhook"
+    webhook_configs:
+      - url: "http://alertreceiver:9119/alert"
+        send_resolved: true
+    email_configs:
+      - to: "sre-team@example.com"
+        send_resolved: true
+        headers:
+          Subject: '[TICKET] {{ template "email.default.subject" . }}'
+        html: '{{ template "email.default.html" . }}'
 
 inhibit_rules:
   # 1. Если цель не скрейпится, остальные алерты этого сервиса бессмысленны
@@ -54,3 +86,8 @@ inhibit_rules:
   - source_matchers: ['alertname="TargetDown"']
     target_matchers: ['alertname=~"CircuitBreakerOpen|RetriesExhausted|ManyBulkheadRejections"']
     equal: ["dependency"]
+
+  # 3. Гасим менее срочный бизнес алерт
+  - source_matchers: ['alertname="CheckoutTechnicalFailures"']
+    target_matchers: ['alertname="HighCardDeclineRate"']
+    equal: ["service"]

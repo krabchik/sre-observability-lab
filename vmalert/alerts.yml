@@ -161,6 +161,49 @@ groups:
           title: "Много отзывов отклоняется валидацией"
           description: "За 5 минут отклонено {{ $value | humanizePercentage }} отзывов (к опубликованным). Вероятно, сломан фронтенд или правила валидации."
 
+  # Оплата заказа
+  - name: checkout
+    rules:
+      - alert: CheckoutTechnicalFailures
+        expr: |
+          sum(rate(backend_checkout_outcome_total{outcome="technical"}[1m]))
+            / sum(rate(backend_checkout_outcome_total{outcome!="invalid_request"}[1m]))
+            > 0.05
+        for: 1m
+        labels:
+          severity: critical
+          service: backend
+        annotations:
+          title: "Высокая доля технических сбоев при оплате"
+          description: "Больше 5% реальных попыток оплаты падают с технической ошибкой ({{ $value | humanizePercentage }})"
+
+      - alert: CheckoutZeroPurchases
+        expr: |
+          sum(rate(backend_checkout_outcome_total{outcome!="invalid_request"}[2m])) > 0
+          and
+          sum(increase(backend_checkout_outcome_total{outcome="paid"}[2m])) == 0
+        for: 0m
+        labels:
+          severity: critical
+          service: backend
+        annotations:
+          title: "Нет успешных покупок в течение 2 минут"
+          description: "Есть попытки оформить заказ, но ни один заказ не проходит"
+
+      - alert: HighCardDeclineRate
+        expr: |
+          sum(rate(backend_checkout_outcome_total{outcome="card_declined"}[5m]))
+          /
+          sum(rate(backend_checkout_outcome_total{outcome!="invalid_request"}[5m]))
+          > 0.3
+        for: 10m
+        labels:
+          severity: warning
+          service: backend
+        annotations:
+          title: "Высокий процент отклонения карт"
+          description: "Больше 30% валидных попыток оплаты отклоняются банком ({{ $value | humanizePercentage }}). Возможна проблема с платежным шлюзом"
+
   # ── Метамониторинг: жив ли сам конвейер алертинга ────────────────────
   - name: meta
     rules:

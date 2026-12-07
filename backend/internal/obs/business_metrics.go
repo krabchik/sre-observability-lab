@@ -12,6 +12,16 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
+type CheckoutOutcome string
+
+const (
+	CheckoutOutcomePaid           CheckoutOutcome = "paid"
+	CheckoutOutcomeCardDeclined   CheckoutOutcome = "card_declined"
+	CheckoutOutcomeOutOfStock     CheckoutOutcome = "out_of_stock"
+	CheckoutOutcomeTechnical      CheckoutOutcome = "technical"
+	CheckoutOutcomeInvalidRequest CheckoutOutcome = "invalid_request"
+)
+
 // BusinessMetrics хранит бизнес-счётчики пользователей/склада/отзывов.
 type BusinessMetrics struct {
 	// Пользователи и сессии.
@@ -27,6 +37,10 @@ type BusinessMetrics struct {
 	OutOfStockEvents     prometheus.Counter
 	LowStockProducts     prometheus.Gauge
 	StockMovement        *prometheus.CounterVec // by reason
+
+	// Оплата
+	CheckoutOutcome  *prometheus.CounterVec // by outcome
+	CheckoutDuration *prometheus.HistogramVec
 
 	// Отзывы.
 	ReviewPosted   prometheus.Counter
@@ -52,6 +66,17 @@ func newCounterVec(name, help string, labels ...string) *prometheus.CounterVec {
 	return c
 }
 
+func newHistogramVec(name, help string, buckets []float64, labels ...string) *prometheus.HistogramVec {
+	h := prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace: "backend",
+		Name:      name,
+		Help:      help,
+		Buckets:   buckets,
+	}, labels)
+	registerBM(h)
+	return h
+}
+
 func registerBM(c prometheus.Collector) {
 	if err := prometheus.Register(c); err != nil {
 		var already prometheus.AlreadyRegisteredError
@@ -65,19 +90,28 @@ func registerBM(c prometheus.Collector) {
 // NewBusinessMetrics создаёт и регистрирует бизнес-метрики.
 func NewBusinessMetrics() *BusinessMetrics {
 	return &BusinessMetrics{
-		UserLogins:           newCounter("user_logins_total", "Сколько раз пользователи вошли (вход по имени)."),
-		UserLogouts:          newCounter("user_logouts_total", "Сколько раз пользователи вышли."),
-		ActiveSessions:       newGauge("active_sessions", "Число активных in-memory сессий."),
-		UserActions:          newCounterVec("user_actions_total", "Действия пользователей по типу (ТОЛЬКО action, не user_id).", "action"),
-		AdminDenied:          newCounter("admin_denied_total", "Сколько раз не-админу отказано в доступе к админ-ручке."),
+		// Пользователи
+		UserLogins:     newCounter("user_logins_total", "Сколько раз пользователи вошли (вход по имени)."),
+		UserLogouts:    newCounter("user_logouts_total", "Сколько раз пользователи вышли."),
+		ActiveSessions: newGauge("active_sessions", "Число активных in-memory сессий."),
+		UserActions:    newCounterVec("user_actions_total", "Действия пользователей по типу (ТОЛЬКО action, не user_id).", "action"),
+		AdminDenied:    newCounter("admin_denied_total", "Сколько раз не-админу отказано в доступе к админ-ручке."),
+
+		// Склад
 		OrdersBlockedByStock: newCounter("orders_blocked_by_stock_total", "Заказы, заблокированные нехваткой склада (409)."),
 		InventoryRestock:     newCounter("inventory_restock_total", "Восполнения остатков через админ-панель."),
 		OutOfStockEvents:     newCounter("out_of_stock_events_total", "События перехода товара в состояние 'нет в наличии'."),
 		LowStockProducts:     newGauge("low_stock_products", "Число товаров с нулевым остатком."),
 		StockMovement:        newCounterVec("stock_movement_total", "Движения остатков по причине.", "reason"),
-		ReviewPosted:         newCounter("reviews_posted_total", "Отзывы, успешно созданные."),
-		ReviewRejected:       newCounter("reviews_rejected_total", "Отзывы, отклонённые валидацией (рейтинг/пустой комментарий)."),
-		ReviewRating:         newCounterVec("reviews_by_rating_total", "Опубликованные отзывы по оценке.", "rating"),
+
+		// Оплата
+		CheckoutOutcome:  newCounterVec("checkout_outcome_total", "Исходы оплаты по причинам", "outcome"),
+		CheckoutDuration: newHistogramVec("checkout_duration_seconds", "Длительность оформления заказа в секундах", []float64{0.1, 0.25, 0.5, 1.0, 2.5, 5.0}, "outcome"),
+
+		// Отзывы
+		ReviewPosted:   newCounter("reviews_posted_total", "Отзывы, успешно созданные."),
+		ReviewRejected: newCounter("reviews_rejected_total", "Отзывы, отклонённые валидацией (рейтинг/пустой комментарий)."),
+		ReviewRating:   newCounterVec("reviews_by_rating_total", "Опубликованные отзывы по оценке.", "rating"),
 	}
 }
 
