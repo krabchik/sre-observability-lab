@@ -1,9 +1,14 @@
-TOKEN=${TOKEN:-dbaa7b35ebf171ade68e298321eecfa3dd8cba6ee168bfc8}
+if [[ "$TOKEN" == "" ]]; then
+    TOKEN=$(curl -s -X POST http://localhost:8080/api/session \
+        -H 'Content-Type: application/json' \
+        -d '{"name":"admin"}' | jq -r '.token')
+fi
+
+echo $TOKEN
 
 for i in $(seq 1 1000000); do
-  curl --silent --location 'http://localhost:8081/api/orders' \
+  curl --silent --location 'http://localhost:8080/api/orders' \
     --header "X-Session-Token: $TOKEN" \
-    --data '{"items":[{"product_id":2,"quantity":1}]}' >/dev/null &
-  sleep 0.01
+    --data '{"items":[{"product_id":2,"quantity":1}]}' >/dev/null
+  sleep 2
 done
-wait

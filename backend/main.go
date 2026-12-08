@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
@@ -548,10 +549,18 @@ func main() {
 		pricedItems, totalCents, err := db.PriceCartItems(priceCtx, req.Items)
 		priceSpan.End()
 		if err != nil {
-			log.Warn("checkout failed: unknown product in cart",
-				"request_id", requestID, "error", err)
-			http.Error(w, "one of the products no longer exists", http.StatusBadRequest)
-			checkoutOutcome = "empty_or_invalid_cart"
+			// Не нашлись продукты
+			if errors.Is(err, pgx.ErrNoRows) {
+				log.Warn("checkout failed: unknown product in cart",
+					"request_id", requestID, "error", err)
+				http.Error(w, "one of the products no longer exists", http.StatusBadRequest)
+				checkoutOutcome = "empty_or_invalid_cart"
+				return
+			}
+			// Сбой БД
+			log.Error("checkout failed: db error while pricing items", "request_id", requestID, "error", err)
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			checkoutOutcome = "technical"
 			return
 		}
 		if totalCents <= 0 {

@@ -91,6 +91,7 @@ services:
   postgres:
     image: postgres:16-alpine
     container_name: sre-postgres
+    restart: unless-stopped
     environment:
       POSTGRES_USER: sre
       POSTGRES_PASSWORD: sre
